@@ -5,6 +5,12 @@
 一个 DeepSeek Harness 宿主插件（Agent 工具 `douyin_analyze`）。
 它面向「视频里在讲一个软件 / 工具 / 流程」的场景：自动下载 → 抽帧 → OCR 画面文字 → 本地语音转写 → 多模态画面语义 → 结构化总结（主题 / 重点 / 工具 / 参数 / 复现步骤），并给每条结论挂上 **时间戳 · 帧号 · 来源** 与本地回查结论 ✅ / ⚠️ / ❌。
 
+## English
+
+A DeepSeek Harness host plugin (agent tool `douyin_analyze`). Give it a public Douyin share link: it downloads the video temporarily, extracts frames, runs local OCR (RapidOCR) and transcription (faster-whisper), optionally analyzes keyframes with your configured multimodal model, summarizes with your configured text model, and verifies every claim against a locally built, timestamped evidence ledger (✅ verbatim / ⚠️ approximate / ❌ unsourced). All temporary video, audio, frames and attachments are deleted in `finally`. Requires ffmpeg/ffprobe, Node 18+, Python 3.10+; see Installation below.
+
+> Data flow: the share link is sent to a third-party parser to resolve the media URL (override with `DOUYIN_PARSERS`); OCR and transcription run locally; vision/summary send keyframes or OCR/transcript text to the model provider configured in DSH (disable with `vision: false` / `summarize: false`).
+
 ## 亮点
 
 - **出处回查（核心差异）**：账本（ledger）由本地确定性数据构建，不经过模型；模型只负责「引用」，判定权完全在本地——模型编造一条原文，会直接被标 ❌。
@@ -53,7 +59,7 @@ report.summary + report.evidenceStats + report.note（可贴进笔记的 Markdow
 步骤：
 
 ```powershell
-git clone https://github.com/<your-account>/douyin-reader.git
+git clone https://github.com/mm-lm180/douyin-reader.git
 cd douyin-reader
 
 # 1. 建本地识别引擎虚拟环境（Windows；GPU 用户加 -Cuda -Dml）
@@ -63,9 +69,16 @@ powershell -ExecutionPolicy Bypass -File engine\setup.ps1
 # 2. 接入 DSH：打开 DSH 的「插件 / Plugins」→「添加插件 / Add plugin」→ 选择本目录
 ```
 
+Linux / macOS 建虚拟环境（GPU 依赖可选，按需追加 `nvidia-cublas-cu12 nvidia-cudnn-cu12 nvidia-cuda-runtime-cu12 nvidia-cuda-nvrtc-cu12` 或 `onnxruntime-directml`）：
+
+```bash
+python3 -m venv engine/.venv
+engine/.venv/bin/python -m pip install -r engine/requirements.txt
+```
+
 > 也可以把本目录作为 bundle 交给 `plugin_manager` 的 `install_bundle` 安装。
 > 识别引擎路径解析顺序：`options.engineDir` → 环境变量 `DOUYIN_ENGINE_DIR` → 插件内置 `engine/` → 同级 `../douyin-engine/`。
-> Python 解释器解析顺序：`options.pythonPath` → 环境变量 `DOUYIN_PYTHON` → `<engineDir>/.venv/Scripts/python.exe`（Windows）；Linux/macOS 请设置 `DOUYIN_PYTHON` 指向对应解释器。
+> Python 解释器解析顺序：`options.pythonPath` → 环境变量 `DOUYIN_PYTHON` → `<engineDir>/.venv/Scripts/python.exe`（Windows）或 `<engineDir>/.venv/bin/python`（Linux/macOS）。
 
 ## 使用
 
@@ -81,16 +94,24 @@ douyin_analyze(url="https://v.douyin.com/xxxxx/", fast=true)
 | --- | --- | --- | --- |
 | `url` | string | 必填 | 抖音分享链接，可包含整段分享文案 |
 | `fast` | boolean | `true` | 快速模式：最多 24 帧、OCR 16 帧、视觉 4 帧；超过 5 分钟的视频默认跳过完整转写 |
-| `maxFrames` | integer 1–120 | 24 / 60 | 最多抽帧数（完整模式 60） |
+| `maxFrames` | integer 1–120 | 24 / 60 | 最多抽帧数（快速模式 24、完整模式 60） |
 | `keyFrames` | integer 1–24 | 12 | 重点帧数量 |
-| `whisperModel` | enum | `small` | `tiny` / `base` / `small`；超过 10 分钟默认 `base` |
+| `whisperModel` | enum | `small` | `tiny` / `base` / `small`；不指定时 10 分钟内默认 `small`、更长默认 `base`；快速模式下的长视频需指定模型或 `transcribeLong: true` 才会转写 |
 | `transcribeLong` | boolean | `false` | 快速模式下仍对长视频执行完整语音转写 |
-| `vision` | boolean | `true` | 是否调用多模态模型分析关键帧画面 |
-| `summarize` | boolean | `true` | 是否生成结构化总结；模型不可用时回退抽取式报告 |
-| `note` | boolean | `true` | 是否额外输出可直接贴进笔记的 Markdown |
+| `vision` | boolean | `true` | 是否调用已配置的多模态模型分析关键帧画面（会把关键帧发给对应模型提供方） |
+| `summarize` | boolean | `true` | 是否调用已配置的文本模型生成结构化总结（会把 OCR/转写文本发给对应模型提供方）；模型不可用时回退抽取式报告 |
+| `note` | boolean | `true` | 是否额外输出可直接贴进笔记的 Markdown；依赖 `summarize`，关闭总结时不会生成 |
 | `noteTimeline` | boolean | `true` | 笔记末尾是否附完整出处账本表格 |
 
-（内部选项 `ocrDevice` / `device` 可强制 CPU 回退；环境变量 `DOUYIN_SUMMARY_PROVIDER` / `DOUYIN_SUMMARY_MODEL` / `DOUYIN_VISION_PROVIDER` / `DOUYIN_VISION_MODEL` 可指定模型路由；`HF_ENDPOINT` 指定 Whisper 模型下载镜像，默认 `https://hf-mirror.com`。）
+（内部选项 `ocrDevice` / `device` 可强制 CPU 回退；环境变量 `DOUYIN_SUMMARY_PROVIDER` / `DOUYIN_SUMMARY_MODEL` / `DOUYIN_VISION_PROVIDER` / `DOUYIN_VISION_MODEL` 可指定模型路由；`HF_ENDPOINT` 指定 Whisper 模型下载镜像，默认 `https://hf-mirror.com`；`DOUYIN_PARSERS` 覆盖解析接口，逗号分隔、每项是末尾带 `url=` 的 HTTPS 前缀。）
+
+### 数据与隐私
+
+- **分享链接**：默认发给第三方解析接口 `https://videoapi.funjs.top/api/parseUrl/query?url=` 换取媒体地址，可用 `DOUYIN_PARSERS` 换成你自己的接口（只接受 HTTPS）。
+- **媒体文件**：从解析结果返回的地址临时下载到系统临时目录；下载地址必须为 `http/https`，内网/回环地址会被拒绝；默认上限 512 MB（`maxDownloadBytes` 可调）。
+- **本地处理**：抽帧、RapidOCR、faster-whisper 都在本机运行。
+- **模型调用**：`vision` 默认开启，会把关键帧发给 DSH 里配置的多模态模型提供方；`summarize` 默认开启，会把 OCR 与转写文本发给配置的文本模型提供方。传 `vision: false` / `summarize: false` 可避免外发。
+- **清理**：临时视频、音频、帧和视觉附件都在 `finally` 中删除，并回查临时目录不存在（`cleanupVerified`）。
 
 ### 出处回查怎么判
 
@@ -168,11 +189,12 @@ node test/evidence.test.mjs     # 出处回查层单元测试（纯本地，无�
 
 ## 已知限制
 
-- 媒体地址解析依赖第三方公开接口（`index.js` 顶部 `PARSERS`），接口失效或限流时需要替换。
+- 媒体地址解析依赖第三方公开接口（`index.js` 顶部 `DEFAULT_PARSERS`），接口失效或限流时需要替换，或用 `DOUYIN_PARSERS` 指定自己的解析接口。
 - 图文帖（photo-only）目前只返回摘要占位，不做 OCR / 总结。
-- 快速模式下长视频默认跳过完整语音转写；要完整口播请传 `transcribeLong: true` 或 `fast: false`。
+- 快速模式下长视频默认跳过完整语音转写；要完整口播请传 `transcribeLong: true`、`fast: false` 或显式指定 `whisperModel`。
 - Whisper 模型首次使用需联网下载（默认走 `hf-mirror.com`）。
-- 脚本内虚拟环境路径以 Windows 为主，Linux/macOS 需自行设置 `DOUYIN_PYTHON`。
+- 高亮与实体提取的关键词规则（`FACT_RE`）偏向 AI / 技术教程类视频；其他题材主要依赖模型总结。
+- Windows 安装脚本 `engine/setup.ps1` 为 PowerShell；Linux/macOS 请用上面的 venv 命令手动安装。
 
 ## 许可
 

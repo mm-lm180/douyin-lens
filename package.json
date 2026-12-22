@@ -1,10 +1,13 @@
 {
   "name": "@local/douyin-reader",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "DeepSeek Harness 插件：给一条抖音分享链接，临时下载后本地抽帧、OCR、语音转写、多模态画面解析，输出每条结论都带时间戳/帧号出处回查的结构化报告，结束后删除全部临时文件。",
   "private": true,
   "type": "module",
   "license": "MIT",
+  "homepage": "https://github.com/mm-lm180/douyin-reader#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/mm-lm180/douyin-reader.git" },
+  "bugs": { "url": "https://github.com/mm-lm180/douyin-reader/issues" },
   "keywords": [
     "dsh-plugin",
     "deepseek-harness",
@@ -15,7 +18,7 @@
     "evidence"
   ],
   "engines": { "dsh": ">=0.3.0-rc.3 <0.4.0" },
-  "scripts": { "test": "node test/evidence.test.mjs" },
+  "scripts": { "test": "node test/evidence.test.mjs && node test/plugin.test.mjs" },
   "exports": { ".": "./index.js", "./evidence": "./evidence.js", "./locale/*.json": "./locale/*.json", "./icon": "./icon.svg" },
   "files": [
     "index.js",
@@ -24,6 +27,7 @@
     "locale/*.json",
     "docs",
     "icon.svg",
+    "assets/icon-180.png",
     "engine/*.py",
     "engine/rapidocr_dml.yaml",
     "engine/requirements.txt",

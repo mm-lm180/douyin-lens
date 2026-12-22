@@ -1,15 +1,26 @@
-import { mkdtemp, rm, writeFile, readdir, access, readFile, unlink } from 'node:fs/promises'
+import { mkdtemp, rm, readdir, access, readFile, unlink, open, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { constants as fsConstants } from 'node:fs'
+import { constants as fsConstants, createWriteStream } from 'node:fs'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { buildLedger, verifySummary, renderNote, fmtTime } from './evidence.js'
 
-const PARSERS = [
-  'https://videoapi.funjs.top/api/parseUrl/query?url=',
-  'http://jiexi.oddd.cc/jiexi.php?url='
+const DEFAULT_PARSERS = [
+  'https://videoapi.funjs.top/api/parseUrl/query?url='
 ]
+
+function resolveParsers(options = {}) {
+  const raw = options.parsers ?? process.env.DOUYIN_PARSERS
+  if (!raw) return DEFAULT_PARSERS
+  const list = (Array.isArray(raw) ? raw : String(raw).split(','))
+    .map(item => String(item).trim())
+    .filter(Boolean)
+    .filter(item => /^https:\/\//i.test(item))
+  return list.length ? list : DEFAULT_PARSERS
+}
 
 const URL_RE = /https?:\/\/[A-Za-z0-9._~:\/?#\[\]@!$&'()*+,;=%-]+/g
 const CLI_START_RE = /^(?:sudo\s+)?(?:grep|sed|curl|wget|python3?|cd|ls|cat|stat|head|tail|for|find|git|npm|pnpm|node|pip|ffmpeg|ollama|winget|uv|vllm|docker|npx|conda|powershell|bash)\b/i
@@ -17,17 +28,35 @@ const COMMAND_RE = /^(?:Bash|Read)\s+\S/i
 const FACT_RE = /(?:token\/s|tokens?\/s|GB|GiB|VRAM|显存|内存|模型|部署|本地|接口|端口|安装|配置|参数|提示词|Agent|DeepSeek|Qwen|Whisper|Ollama|vLLM|LM Studio|OpenAI|API|元配置|整机|\d+\s*元)/i
 
 function getUrl(input) {
-  const match = String(input ?? '').match(/https?:\/\/[^\s]+/i)
-  if (!match) throw new Error('没有找到抖音分享链接')
-  return match[0].replace(/[，。)）】\]>'"'"']+$/g, '')
+  const text = String(input ?? '')
+  const match = text.match(URL_RE)
+  if (!match || !match.length) throw new Error('没有找到抖音分享链接')
+  return match[0].replace(/[，。；：、)）】\]>.,;:'"'"']+$/g, '')
 }
 
-async function parseDouyin(input) {
+const PRIVATE_HOST_RE = /^(?:localhost|0\.0\.0\.0|127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.)/i
+
+function assertSafeUrl(raw) {
+  let parsed
+  try { parsed = new URL(String(raw)) } catch { throw new Error('媒体地址无效') }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('媒体地址协议不支持')
+  const host = parsed.hostname.toLowerCase()
+  if (PRIVATE_HOST_RE.test(host) || host === '[::1]' || host === '::1' || host.endsWith('.localhost') || host.endsWith('.local')) {
+    throw new Error('拒绝下载内网或本地地址')
+  }
+  return parsed.toString()
+}
+
+async function parseDouyin(input, options = {}) {
   const shareUrl = getUrl(input)
   let lastError = ''
-  for (const base of PARSERS) {
+  for (const base of resolveParsers(options)) {
     try {
-      const response = await fetch(base + encodeURIComponent(shareUrl), { redirect: 'follow' })
+      const response = await fetch(base + encodeURIComponent(shareUrl), {
+        redirect: 'follow',
+        signal: AbortSignal.timeout(options.parseTimeoutMs ?? 15000)
+      })
+      if (!response.ok) throw new Error(`解析接口 HTTP ${response.status}`)
       const json = await response.json()
       const data = json?.data ?? {}
       if (data.downurl || data.photo) return { shareUrl, parser: base, code: json.code ?? response.status, photo: data.photo ?? '', downurl: data.downurl ?? '' }
@@ -55,28 +84,38 @@ function run(command, args, options = {}) {
   })
 }
 
-async function singleDownload(url, file, timeoutMs = 300000) {
+async function singleDownload(url, file, timeoutMs = 300000, maxBytes = Infinity) {
   const response = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) })
   if (!response.ok) throw new Error(`视频下载失败：HTTP ${response.status}`)
-  const bytes = new Uint8Array(await response.arrayBuffer())
-  await writeFile(file, bytes)
-  return bytes.byteLength
+  if (!response.body) throw new Error('视频下载失败：响应为空')
+  await pipeline(Readable.fromWeb(response.body), createWriteStream(file))
+  const { size } = await stat(file)
+  if (size > maxBytes) {
+    await rm(file, { force: true })
+    throw new Error(`视频体积超过上限（${maxBytes} 字节）`)
+  }
+  return size
 }
 
 async function download(url, file, options = {}) {
+  const safeUrl = assertSafeUrl(url)
+  const maxBytes = options.maxDownloadBytes ?? 512 * 1024 * 1024
   let total = 0
   try {
-    const head = await fetch(url, { method: 'HEAD', signal: AbortSignal.timeout(options.downloadProbeTimeoutMs ?? 30000) })
+    const head = await fetch(safeUrl, { method: 'HEAD', signal: AbortSignal.timeout(options.downloadProbeTimeoutMs ?? 30000) })
     total = Number(head.headers.get('content-length') ?? 0)
   } catch {}
+  if (Number.isFinite(total) && total > maxBytes) throw new Error(`视频体积超过上限（${maxBytes} 字节）`)
   const threshold = options.parallelDownloadThreshold ?? 2 * 1024 * 1024
-  if (!Number.isFinite(total) || total < threshold) return singleDownload(url, file, options.downloadTimeoutMs)
+  if (!Number.isFinite(total) || total < threshold) return singleDownload(safeUrl, file, options.downloadTimeoutMs, maxBytes)
   const concurrency = Math.max(1, Math.min(options.downloadConcurrency ?? 8, 16))
   const chunkSize = options.downloadChunkBytes ?? 2 * 1024 * 1024
   const count = Math.ceil(total / chunkSize)
-  const buffers = new Array(count)
   let next = 0
+  let handle = null
   try {
+    handle = await open(file, 'w')
+    await handle.truncate(total)
     const worker = async () => {
       while (true) {
         const index = next
@@ -87,11 +126,11 @@ async function download(url, file, options = {}) {
         let lastError
         for (let attempt = 0; attempt < 3; attempt += 1) {
           try {
-            const response = await fetch(url, { headers: { Range: `bytes=${start}-${end}` }, signal: AbortSignal.timeout(options.downloadChunkTimeoutMs ?? 180000) })
+            const response = await fetch(safeUrl, { headers: { Range: `bytes=${start}-${end}` }, signal: AbortSignal.timeout(options.downloadChunkTimeoutMs ?? 180000) })
             if (response.status !== 206) throw new Error(`分段下载状态异常：HTTP ${response.status}`)
             const buffer = new Uint8Array(await response.arrayBuffer())
             if (buffer.byteLength !== end - start + 1) throw new Error(`分段长度不符：期望 ${end - start + 1}，实际 ${buffer.byteLength}`)
-            buffers[index] = buffer
+            await handle.write(buffer, 0, buffer.byteLength, start)
             lastError = null
             break
           } catch (error) { lastError = error }
@@ -100,14 +139,12 @@ async function download(url, file, options = {}) {
       }
     }
     await Promise.all(Array.from({ length: concurrency }, () => worker()))
-    if (buffers.some(item => !item)) throw new Error('分段下载不完整')
-    const merged = new Uint8Array(total)
-    let offset = 0
-    for (const buffer of buffers) { merged.set(buffer, offset); offset += buffer.byteLength }
-    await writeFile(file, merged)
-    return merged.byteLength
+    await handle.close()
+    handle = null
+    return total
   } catch {
-    return singleDownload(url, file, options.downloadTimeoutMs ?? 900000)
+    if (handle) { try { await handle.close() } catch {} }
+    return singleDownload(safeUrl, file, options.downloadTimeoutMs ?? 900000, maxBytes)
   }
 }
 
@@ -117,7 +154,10 @@ async function resolveEngine(options = {}) {
   const engineDir = options.engineDir
     ?? process.env.DOUYIN_ENGINE_DIR
     ?? (await existsSafe(bundled) ? bundled : fileURLToPath(new URL('../douyin-engine/', import.meta.url)))
-  const python = options.pythonPath ?? process.env.DOUYIN_PYTHON ?? join(engineDir, '.venv', 'Scripts', 'python.exe')
+  const venvPython = process.platform === 'win32'
+    ? join(engineDir, '.venv', 'Scripts', 'python.exe')
+    : join(engineDir, '.venv', 'bin', 'python')
+  const python = options.pythonPath ?? process.env.DOUYIN_PYTHON ?? venvPython
   return { engineDir, python }
 }
 
@@ -482,7 +522,7 @@ async function analyzeFramesWithVision(payload, options, llm, attachments) {
 }
 
 export async function analyzeVideo(input, options = {}) {
-  const result = await parseDouyin(input)
+  const result = await parseDouyin(input, options)
   if (!result.downurl) return { ...result, media: 'photo-only', deleted: true, report: { topic: '图文或封面', cleanup: '没有创建临时视频文件' } }
   const root = await mkdtemp(join(options.tempRoot ?? tmpdir(), 'douyin-reader-'))
   const video = join(root, 'video.mp4'); const audio = join(root, 'audio.wav'); const pattern = join(root, 'frame-%03d.jpg')
@@ -583,14 +623,14 @@ export function apply(ctx) {
         type: 'object',
         properties: {
           url: { type: 'string', description: '抖音分享链接，可包含整段分享文案' },
-          whisperModel: { type: 'string', enum: ['tiny', 'base', 'small'], description: '本地语音识别模型，默认 small' },
-          maxFrames: { type: 'integer', minimum: 1, maximum: 120, description: '最多抽帧数，默认 60' },
+          whisperModel: { type: 'string', enum: ['tiny', 'base', 'small'], description: '本地语音识别模型；不指定时 10 分钟内默认 small、更长默认 base；快速模式下的长视频需指定模型或 transcribeLong 才会转写' },
+          maxFrames: { type: 'integer', minimum: 1, maximum: 120, description: '最多抽帧数，快速模式默认 24、完整模式默认 60' },
           keyFrames: { type: 'integer', minimum: 1, maximum: 24, description: '重点展示帧数，默认 12' },
           fast: { type: 'boolean', description: '快速模式，默认 true：最多 24 帧、OCR 最多 16 帧、视觉最多 4 帧；超过 5 分钟的视频默认跳过完整语音转写' },
           transcribeLong: { type: 'boolean', description: '快速模式下仍对长视频执行完整语音转写，默认 false；耗时较长' },
-          vision: { type: 'boolean', description: '是否调用多模态模型分析关键帧画面，默认 true；不可用时自动跳过' },
-          summarize: { type: 'boolean', description: '是否调用已配置模型生成结构化总结，默认 true；模型不可用时回退到抽取式报告' },
-          note: { type: 'boolean', description: '是否额外输出可直接贴进笔记的 Markdown（每条结论挂 [时间 · 帧号 · 来源] 与 ✅/⚠️/❌），默认 true' },
+          vision: { type: 'boolean', description: '是否调用已配置的多模态模型分析关键帧画面，默认 true；会把关键帧发给对应模型提供方，不可用时自动跳过' },
+          summarize: { type: 'boolean', description: '是否调用已配置的文本模型生成结构化总结，默认 true；会把 OCR/转写文本发给对应模型提供方，不可用时回退到抽取式报告' },
+          note: { type: 'boolean', description: '是否额外输出可直接贴进笔记的 Markdown（每条结论挂 [时间 · 帧号 · 来源] 与 ✅/⚠️/❌），默认 true；依赖 summarize，关闭总结时不会生成' },
           noteTimeline: { type: 'boolean', description: '笔记末尾是否附完整出处账本表格，默认 true' }
         },
         required: ['url'],
@@ -610,4 +650,4 @@ export function apply(ctx) {
   return () => {}
 }
 
-export { parseDouyin, renderNote, fmtTime, buildLedger, verifySummary }
+export { parseDouyin, renderNote, fmtTime, buildLedger, verifySummary, getUrl, assertSafeUrl, selectEvenly, resolveParsers }
