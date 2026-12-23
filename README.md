@@ -1,4 +1,4 @@
-# douyin-reader · 抖音临时读取器
+# 抖镜 DouyinLens · 抖音视频证据读取器
 
 > 给一条抖音分享链接，还你一份**每条结论都能点回原片**的结构化报告；临时视频、音频、帧文件用完即删。
 
@@ -7,7 +7,7 @@
 
 ## English
 
-A DeepSeek Harness host plugin (agent tool `douyin_analyze`). Give it a public Douyin share link: it downloads the video temporarily, extracts frames, runs local OCR (RapidOCR) and transcription (faster-whisper), optionally analyzes keyframes with your configured multimodal model, summarizes with your configured text model, and verifies every claim against a locally built, timestamped evidence ledger (✅ verbatim / ⚠️ approximate / ❌ unsourced). All temporary video, audio, frames and attachments are deleted in `finally`. Requires ffmpeg/ffprobe, Node 18+, Python 3.10+; see Installation below.
+DouyinLens (抖镜) is a DeepSeek Harness host plugin (agent tool `douyin_analyze`). Give it a public Douyin share link: it downloads the video temporarily, extracts frames, runs local OCR (RapidOCR) and transcription (faster-whisper), optionally analyzes keyframes with your configured multimodal model, summarizes with your configured text model, and verifies every claim against a locally built, timestamped evidence ledger (✅ verbatim / ⚠️ approximate / ❌ unsourced). All temporary video, audio, frames and attachments are deleted in `finally`. Requires ffmpeg/ffprobe, Node 18+, Python 3.10+; see Installation below.
 
 > Data flow: the share link is sent to a third-party parser to resolve the media URL (override with `DOUYIN_PARSERS`); OCR and transcription run locally; vision/summary send keyframes or OCR/transcript text to the model provider configured in DSH (disable with `vision: false` / `summarize: false`).
 
@@ -59,8 +59,8 @@ report.summary + report.evidenceStats + report.note（可贴进笔记的 Markdow
 步骤：
 
 ```powershell
-git clone https://github.com/mm-lm180/douyin-reader.git
-cd douyin-reader
+git clone https://github.com/mm-lm180/douyin-lens.git
+cd douyin-lens
 
 # 1. 建本地识别引擎虚拟环境（Windows；GPU 用户加 -Cuda -Dml）
 powershell -ExecutionPolicy Bypass -File engine\setup.ps1
@@ -163,28 +163,34 @@ douyin_analyze(url="https://v.douyin.com/xxxxx/", fast=true)
 ## 目录结构
 
 ```
-douyin-reader/
+douyin-lens/
 ├─ index.js              # 插件入口：解析、下载、抽帧、OCR/ASR/视觉调用、总结
 ├─ evidence.js           # 出处回查层：账本构建、引用校验、Markdown 笔记渲染
 ├─ cordis.patch.yml      # DSH bundle patch
 ├─ package.json
 ├─ locale/               # 插件显示名与描述（zh / en）
-├─ docs/DETAIL.md        # 插件详情文档
+├─ docs/
+│  ├─ DETAIL.md          # 中文详情文档
+│  └─ DETAIL.en.md       # 英文详情文档
 ├─ icon.svg
+├─ assets/icon-180.png   # 列表图标位图
 ├─ engine/               # 本地识别引擎（Python）
 │  ├─ ocr_frames.py      # RapidOCR 逐帧识别（可选 DirectML）
 │  ├─ transcribe.py      # faster-whisper 分段转写（可选 CUDA）
 │  ├─ rapidocr_dml.yaml  # DirectML 配置
 │  ├─ requirements.txt
 │  └─ setup.ps1          # 一键建虚拟环境
-├─ test/evidence.test.mjs
+├─ test/
+│  ├─ evidence.test.mjs  # 出处回查单元测试
+│  └─ plugin.test.mjs    # 辅助函数单元测试
+├─ .github/workflows/test.yml
 └─ LICENSE (MIT)
 ```
 
 ## 开发与测试
 
 ```bash
-node test/evidence.test.mjs     # 出处回查层单元测试（纯本地，无外部依赖）
+npm test                        # 出处回查 + 辅助函数单元测试（纯本地，无外部依赖）
 ```
 
 ## 已知限制

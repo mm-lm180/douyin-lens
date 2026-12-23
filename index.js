@@ -524,7 +524,7 @@ async function analyzeFramesWithVision(payload, options, llm, attachments) {
 export async function analyzeVideo(input, options = {}) {
   const result = await parseDouyin(input, options)
   if (!result.downurl) return { ...result, media: 'photo-only', deleted: true, report: { topic: '图文或封面', cleanup: '没有创建临时视频文件' } }
-  const root = await mkdtemp(join(options.tempRoot ?? tmpdir(), 'douyin-reader-'))
+  const root = await mkdtemp(join(options.tempRoot ?? tmpdir(), 'douyin-lens-'))
   const video = join(root, 'video.mp4'); const audio = join(root, 'audio.wav'); const pattern = join(root, 'frame-%03d.jpg')
     const engine = await resolveEngine(options)
   let output

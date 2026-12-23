@@ -1,4 +1,4 @@
-# Douyin temporary reader
+# DouyinLens · Douyin video evidence reader
 
 Given a Douyin share link, the plugin temporarily downloads the public video, runs local OCR and speech transcription, optionally analyzes keyframes with a configured multimodal model, summarizes the content with a configured text model, and attaches timestamped sources to every claim. All temporary video, audio, frame and attachment files are deleted in `finally`.
 

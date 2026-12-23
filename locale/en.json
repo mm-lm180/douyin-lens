@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Douyin temporary reader",
-    "description": "Temporarily reads a public Douyin video, runs OCR and transcription locally, optionally analyzes keyframes with a configured multimodal model, and returns a report whose claims are verified against timestamped sources.",
+    "title": "DouyinLens",
+    "description": "DouyinLens temporarily reads a public Douyin video, runs OCR and transcription locally, optionally analyzes keyframes with a configured multimodal model, and returns a report whose claims are verified against timestamped sources.",
     "detail": "docs/DETAIL.en.md"
   }
 }
